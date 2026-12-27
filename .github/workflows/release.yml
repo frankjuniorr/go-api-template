@@ -1,0 +1,59 @@
+name: Release
+
+# Triggered by `just release X.Y.Z`: publishes the image, deploys it to the homelab and creates the release.
+on:
+  push:
+    tags:
+      - "v[0-9]+.[0-9]+.[0-9]+"
+
+permissions: {}
+
+concurrency:
+  group: release-${{ github.ref }}
+  cancel-in-progress: false
+
+jobs:
+  verify:
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    permissions: {}
+    outputs:
+      version: ${{ steps.v.outputs.version }}
+    steps:
+      - id: v
+        env:
+          TAG: ${{ github.ref_name }}
+        run: echo "version=${TAG#v}" >> "$GITHUB_OUTPUT"
+
+  image:
+    needs: verify
+    permissions:
+      contents: read
+      packages: write
+      id-token: write
+      attestations: write
+    uses: frankjuniorr/github-pipelines/.github/workflows/docker-publish.yml@6ce2e4a108c71f491f5a3e3f520ae27b8b3d614b # v1.6.2
+    with:
+      build-args: VERSION=${{ needs.verify.outputs.version }}
+      tags: |
+        type=semver,pattern={{version}}
+
+  # The homelab flow sets the HOMELAB_DEPLOY variable once the app exists in the cluster; until then this is skipped.
+  # Needs the HOMELAB_DEPLOY_TOKEN secret.
+  deploy:
+    needs: [verify, image]
+    if: vars.HOMELAB_DEPLOY == 'true'
+    permissions: {}
+    uses: frankjuniorr/github-pipelines/.github/workflows/deploy-homelab.yml@6ce2e4a108c71f491f5a3e3f520ae27b8b3d614b # v1.6.2
+    with:
+      version: ${{ needs.verify.outputs.version }}
+    secrets:
+      HOMELAB_DEPLOY_TOKEN: ${{ secrets.HOMELAB_DEPLOY_TOKEN }}
+
+  github-release:
+    needs: image
+    permissions:
+      contents: write
+    uses: frankjuniorr/github-pipelines/.github/workflows/release.yml@6ce2e4a108c71f491f5a3e3f520ae27b8b3d614b # v1.6.2
+    secrets:
+      OPENROUTER_API_KEY: ${{ secrets.OPENROUTER_API_KEY }} # optional: AI summary
